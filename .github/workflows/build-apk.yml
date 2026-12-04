@@ -136,6 +136,37 @@ jobs:
           s = s.replace('state("Falha: "+e.getMessage(),false)', 'state("Falha: "+e.getClass().getSimpleName()+": "+e.getMessage(),false)')
           p.write_text(s)
           PYFIX
+      - name: Corrigir hardlinks para Android
+        run: |
+          python3 - <<'PYLINK'
+          from pathlib import Path
+          p = Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java')
+          s = p.read_text()
+          old = '            Os.link(target.toString(),p.toString());'
+          assert s.count(old) == 1, 'Extrator inesperado'
+          s = s.replace(old, '''            // Android pode bloquear hardlinks; preserve dados e modo em uma copia.
+                      try (InputStream in = Files.newInputStream(target);
+                           OutputStream out = Files.newOutputStream(p, StandardOpenOption.CREATE_NEW)) {
+                          copy(in, out);
+                      }
+                      Os.chmod(p.toString(), 0600 | (Os.stat(target.toString()).st_mode & 0777));''')
+          s = s.replace('Hardlinks before symlinks', 'Copies of hardlinks before symlinks')
+          assert 'Os.link(' not in s
+          s = s.replace('850_000_000L', '2_000_000_000L').replace('850 MB', '2 GB')
+          p.write_text(s)
+          p = Path('scripts/build-assets.sh')
+          s = p.read_text()
+          old = 'tar --numeric-owner'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'tar --hard-dereference --numeric-owner'))
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          assert 'versionCode 2' in s and "versionName '1.0.1'" in s
+          p.write_text(s.replace('versionCode 2', 'versionCode 3').replace("versionName '1.0.1'", "versionName '1.0.2'"))
+          p = Path('app/src/main/java/br/org/gretlandroid/MainActivity.java')
+          s = p.read_text()
+          p.write_text(s.replace('Gretl Android 1.0 • experimental', 'Gretl Android 1.0.2 • experimental'))
+          PYLINK
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -145,6 +176,16 @@ jobs:
           sed -i 's/  rootfs\.tar\.gz$/  rootfs.bin/' SHA256SUMS
           sha256sum -c SHA256SUMS
           gzip -t rootfs.bin
+          python3 - <<'PYTAR'
+          import tarfile
+          count = 0
+          with tarfile.open('rootfs.bin', 'r|gz') as tar:
+              for entry in tar:
+                  assert not entry.islnk(), 'Hardlink restante: ' + entry.name
+                  count += 1
+          assert count > 0
+          print('ROOTFS_NO_HARDLINKS_OK', count)
+          PYTAR
       - name: Compilar APK de teste assinado
         run: |
           free -h
@@ -179,7 +220,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.1-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.2-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -187,7 +228,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0.1-APK
+          name: GretlAndroid-v1.0.2-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

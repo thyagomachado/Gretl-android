@@ -65,6 +65,12 @@ jobs:
           printf "GRETL_SMOKE_OK\n"
           HANSL
           cp linux/smoke.inp tests/smoke.inp
+      - name: Corrigir referencia ambigua de Process no Java
+        run: |
+          JAVA_FILE=app/src/main/java/br/org/gretlandroid/MainActivity.java
+          test -f "$JAVA_FILE"
+          sed -i '/^import android\.os\.\*;$/a import java.lang.Process;' "$JAVA_FILE"
+          grep -Fx 'import java.lang.Process;' "$JAVA_FILE"
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Compilar APK de teste assinado

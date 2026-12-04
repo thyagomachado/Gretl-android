@@ -71,6 +71,21 @@ jobs:
           test -f "$JAVA_FILE"
           sed -i '/^import android\.os\.\*;$/a import java.lang.Process;' "$JAVA_FILE"
           grep -Fx 'import java.lang.Process;' "$JAVA_FILE"
+      - name: Corrigir icone local do aplicativo
+        run: |
+          mkdir -p app/src/main/res/drawable-nodpi
+          printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAACjUlEQVR4nO2dQU7DMBBFfxGnIMeBTdc9QKXCNVj1GlWkHqDrbnqdnAMWYHCMk1Jw/D32f6uCqlD91xmPnUisHh6f3yBo3LE/QOtIABkJICMBZCSAjASQkQAyEkBGAshIABkJICMBZCSAjASQkQAyEkBGAsjcp7zYcDmMfu6eXlJevkpUAWQkgIwEkJEAMhIww+64XvxvJJ2CasKF7092S0x1qoAILvx9txn9PhyzU6AK8PBbThi+Y7gcklaCKuCTHP0+hgSAFz7QaAvye/nrcIq+53U4RdtQ6oW4uQoIF9KpXt9vzz/CXmIKaqoCpqaYfbcZVUK/PX+9XvpAsbkKuIYffg4kwCN3+EBDAnbH9eyCywgfaESAP2aGEpjhAw0swrEZ30lgBu+oVsC1zVUJ4QOVtiAr4QMVCrAUPlCZAGvhAxWtAXPhlxi8o4oKsBo+YLwCLLacELMVUEP4gFEBtYQPFN6CYk8kWO73MYoVEJ7dD5fD5GEa8B3+0o+RpKbIFjR34yRGLPy565REkQJuYSp8R+kSTAuw2PNDihQw1bun7ttapkgBsbtX/hl+LPwpaaUvxEVNQeGIGUq49q3vnl7MTUHFCEi1ubIQuk8RLaimne2t0AW0HD5AbkG1HSv8BVoFKPwPslfA7rgeHSncOunURtYKCMMHxuc7rYUPZKyAWPiOfbcxNz6mIlsFtPjt/g30MbR1sgqwel6zJNkrIJx6Wg4fIIyh/faMHloPHFoDyEgAGQkgIwFkJICMBJCRADKL7gNKfyjqv6TYRKoCyCQV0Pqxwl9QBZBZ6b+pclEFkJEAMhJARgLISAAZCSAjAWQkgIwEkJEAMhJARgLISAAZCSAjAWQkgIwEkHkHspDGvzgt1x8AAAAASUVORK5CYII=' | base64 -d > app/src/main/res/drawable-nodpi/ic_gretl.png
+          python3 - <<'PYICON'
+          from pathlib import Path
+          p = Path('app/src/main/AndroidManifest.xml')
+          old = '@android:drawable/ic_menu_sort_by_size'
+          new = '@drawable/ic_gretl'
+          text = p.read_text()
+          assert text.count(old) == 1, 'Referencia de icone inesperada'
+          p.write_text(text.replace(old, new))
+          PYICON
+          test -s app/src/main/res/drawable-nodpi/ic_gretl.png
+          grep -F 'android:icon="@drawable/ic_gretl"' app/src/main/AndroidManifest.xml
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Compilar APK de teste assinado

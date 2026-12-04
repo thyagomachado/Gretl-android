@@ -86,17 +86,100 @@ jobs:
           PYICON
           test -s app/src/main/res/drawable-nodpi/ic_gretl.png
           grep -F 'android:icon="@drawable/ic_gretl"' app/src/main/AndroidManifest.xml
+      - name: Corrigir leitura do Linux embarcado e diagnostico Android
+        run: |
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p = Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java')
+          s = p.read_text()
+          s = s.replace('import java.util.zip.GZIPInputStream;', 'import java.util.zip.GZIPInputStream;\nimport java.util.zip.ZipFile;\nimport java.util.zip.ZipEntry;')
+          old = 'context.getAssets().open(name)'
+          assert s.count(old) == 2
+          s = s.replace(old, 'openPayload(name)')
+          anchor = '    private InputStream verified('
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, '''    private InputStream openPayload(String name) throws IOException {
+                  if (!name.equals("rootfs.bin")) {
+                      return context.getAssets().open(name, android.content.res.AssetManager.ACCESS_STREAMING);
+                  }
+                  final ZipFile apk = new ZipFile(context.getApplicationInfo().sourceDir);
+                  try {
+                      ZipEntry entry = apk.getEntry("assets/" + name);
+                      if (entry == null) throw new IOException("Linux ausente no APK: " + name);
+                      InputStream input = apk.getInputStream(entry);
+                      return new FilterInputStream(input) {
+                          @Override public void close() throws IOException {
+                              try { super.close(); } finally { apk.close(); }
+                          }
+                      };
+                  } catch (IOException | RuntimeException ex) {
+                      apk.close();
+                      throw ex;
+                  }
+              }
+          ''' + anchor)
+          assert s.count('verified("rootfs.tar.gz",hashes)') == 1
+          s = s.replace('verified("rootfs.tar.gz",hashes)', 'verified("rootfs.bin",hashes)')
+          s = s.replace('new GZIPInputStream(in)', 'new GZIPInputStream(in,65536)')
+          p.write_text(s)
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          assert "'rootfs.tar.gz'" in s and "['gz']" in s
+          s = s.replace("'rootfs.tar.gz'", "'rootfs.bin'").replace("['gz']", "['bin']")
+          s = s.replace('versionCode 1', 'versionCode 2').replace("versionName '1.0.0'", "versionName '1.0.1'")
+          p.write_text(s)
+          p = Path('app/src/main/java/br/org/gretlandroid/MainActivity.java')
+          s = p.read_text()
+          old = 'record(e.toString());if(p!=null)p.destroy();'
+          assert s.count(old) == 1
+          s = s.replace(old, 'record(android.util.Log.getStackTraceString(e));if(p!=null)p.destroy();')
+          s = s.replace('state("Falha: "+e.getMessage(),false)', 'state("Falha: "+e.getClass().getSimpleName()+": "+e.getMessage(),false)')
+          p.write_text(s)
+          PYFIX
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
+      - name: Preparar arquivo Linux para leitura em streaming
+        run: |
+          cd app/src/main/assets
+          mv rootfs.tar.gz rootfs.bin
+          sed -i 's/  rootfs\.tar\.gz$/  rootfs.bin/' SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gzip -t rootfs.bin
       - name: Compilar APK de teste assinado
         run: |
           free -h
           du -h app/src/main/assets/*
           gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" :app:assembleDebug --stacktrace
+      - name: Validar conteudo real do APK
+        run: |
+          python3 - <<'PYAPK'
+          import hashlib, zipfile
+          from pathlib import Path
+          apk = Path('app/build/outputs/apk/debug/app-debug.apk')
+          with zipfile.ZipFile(apk) as z:
+              manifest = z.read('assets/SHA256SUMS').decode().splitlines()
+              for line in manifest:
+                  expected, name = line.split(None, 1)
+                  name = name.strip()
+                  info = z.getinfo('assets/' + name)
+                  h = hashlib.sha256()
+                  with z.open(info) as f:
+                      if name == 'rootfs.bin':
+                          assert info.compress_type == zipfile.ZIP_STORED, 'Linux deve estar sem recompressao no APK'
+                          magic = f.read(2)
+                          assert magic == b'\x1f\x8b', 'Cabecalho gzip invalido'
+                          h.update(magic)
+                      for chunk in iter(lambda: f.read(1024*1024), b''):
+                          h.update(chunk)
+                  assert h.hexdigest() == expected, 'Hash divergente: ' + name
+                  print(name, info.file_size, 'OK')
+              assert 'assets/rootfs.bin' in z.namelist()
+          print('APK_ASSETS_OK')
+          PYAPK
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.1-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -104,7 +187,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0-APK
+          name: GretlAndroid-v1.0.1-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

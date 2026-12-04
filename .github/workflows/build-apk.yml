@@ -1,0 +1,69 @@
+name: .github/workflows/build-apk.yml
+on:
+  workflow_dispatch:
+    inputs:
+      proot_ref:
+        description: 'Commit completo revisado do PRoot (main para teste inicial)'
+        default: main
+        required: true
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PROOT_REF: ${{ inputs.proot_ref || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extrair projeto ZIP
+        run: |
+          echo "bd63334cd31b7aa485dfd3f4f8a88ff39401881e9119ddd7f6c6f60992faa350  GretlAndroid-v1.0-projeto.zip" | sha256sum -c -
+          unzip -q GretlAndroid-v1.0-projeto.zip -d "$RUNNER_TEMP/gretl-source"
+          cp -a "$RUNNER_TEMP/gretl-source/GretlAndroid-1.0/." .
+          test -f scripts/build-assets.sh
+          test -f app/build.gradle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Instalar SDK e NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Construir Linux e PRoot, testar Gretl
+        run: bash scripts/build-assets.sh
+      - name: Compilar APK de teste assinado
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verificar assinatura e preparar artefato
+        run: |
+          mkdir -p entrega
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0-arm64-teste.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
+          cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
+          cp app/src/main/assets/SHA256SUMS entrega/runtime-sha256.txt
+          (cd entrega; sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GretlAndroid-v1.0-APK
+          path: entrega/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GretlAndroid-fontes-PRoot
+          path: build/runtime/source/
+          if-no-files-found: error
+      - name: Guardar registros de falhas
+        if: failure()
+        run: echo 'Consulte o log da etapa que falhou. Não há APK válido se a compilação falhar.'

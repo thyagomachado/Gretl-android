@@ -36,11 +36,15 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
+      -       - name: Preparar Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Instalar SDK e NDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
+          command -v sdkmanager
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Compilar APK de teste assinado

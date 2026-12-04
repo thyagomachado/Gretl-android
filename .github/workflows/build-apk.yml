@@ -36,7 +36,7 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
-      -       - name: Preparar Android SDK
+      - name: Preparar Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Instalar SDK e NDK

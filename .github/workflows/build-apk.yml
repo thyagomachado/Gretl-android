@@ -68,7 +68,10 @@ jobs:
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Compilar APK de teste assinado
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          free -h
+          du -h app/src/main/assets/*
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" :app:assembleDebug --stacktrace
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega

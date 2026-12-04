@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.0
+name: .github/workflows/build-apk.yml
 on:
   workflow_dispatch:
     inputs:

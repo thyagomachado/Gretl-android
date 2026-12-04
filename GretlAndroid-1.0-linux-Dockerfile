@@ -1,0 +1,17 @@
+FROM debian:sid-slim
+ARG GRETL_VERSION=2026d-1
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gretl=${GRETL_VERSION} gretl-common=${GRETL_VERSION} libgretl1t64=${GRETL_VERSION} gretl-data gnuplot-x11 \
+    tigervnc-standalone-server tigervnc-tools novnc websockify openbox \
+    xauth x11-utils x11-xserver-utils fonts-dejavu fonts-liberation locales ca-certificates \
+    dbus-x11 && \
+    sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen && locale-gen && \
+    mkdir -p /home/gretl/Projetos /opt/gretl-mobile /tmp/.X11-unix /usr/share/gretl-mobile && \
+    chmod 1777 /tmp /tmp/.X11-unix && \
+    dpkg-query -W > /usr/share/gretl-mobile/packages.tsv && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+COPY start-session.sh /opt/gretl-mobile/start-session.sh
+COPY smoke.inp /opt/gretl-mobile/smoke.inp
+RUN chmod 755 /opt/gretl-mobile/start-session.sh && \
+    gretlcli --version && gretlcli -b /opt/gretl-mobile/smoke.inp

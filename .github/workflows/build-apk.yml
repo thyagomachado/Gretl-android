@@ -167,6 +167,92 @@ jobs:
           s = p.read_text()
           p.write_text(s.replace('Gretl Android 1.0 • experimental', 'Gretl Android 1.0.2 • experimental'))
           PYLINK
+      - name: Corrigir PRoot para Android recente e incluir creditos
+        run: |
+          python3 - <<'PYPROOT'
+          from pathlib import Path
+          p = Path('scripts/build-assets.sh')
+          s = p.read_text()
+          old = 'NDK="$ANDROID_NDK_HOME" OUT='
+          assert s.count(old) == 1
+          s = s.replace(old, 'API=28 NDK="$ANDROID_NDK_HOME" OUT=')
+          marker = 'for name in proot loader; do'
+          assert s.count(marker) == 1
+          s = s.replace(marker, 'grep -Eq "^#define HAVE_PROCESS_VM([[:space:]]|$)" "$SRC/src/build.h" || { echo "PRoot sem process_vm: compilacao interrompida"; exit 4; }\necho "PROOT_PROCESS_VM_OK API=28"\n' + marker)
+          p.write_text(s)
+          p = Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java')
+          s = p.read_text()
+          old = '        if(done.isFile() && projects.isDirectory() && new File(bin,"proot").canExecute()) return;'
+          assert s.count(old) == 1
+          s = s.replace(old, '''        if(done.isFile() && projects.isDirectory() && new File(bin,"proot").canExecute()) {
+                      // Atualiza os executaveis sem apagar o rootfs nem os projetos existentes.
+                      status.update("Atualizando PRoot e carregadores…");
+                      refreshBinaries(manifest());
+                      return;
+                  }''')
+          old = '''        for(String name:new String[]{"proot","loader","loader32"}) {
+                      if(!hashes.containsKey(name) && name.equals("loader32")) continue;
+                      File f=new File(bin,name); try(InputStream in=verified(name,hashes);OutputStream out=new FileOutputStream(f)){copy(in,out);} Os.chmod(f.getPath(),0700);
+                  }'''
+          assert s.count(old) == 1
+          s = s.replace(old, '        refreshBinaries(hashes);')
+          marker = '    void prepare(Status status) throws Exception {'
+          assert s.count(marker) == 1
+          s = s.replace(marker, '''    private void refreshBinaries(Map<String,String> hashes) throws Exception {
+                  mkdir(bin);
+                  for (String name : new String[]{"proot","loader","loader32"}) {
+                      File dest = new File(bin,name);
+                      if (!hashes.containsKey(name) && name.equals("loader32")) {
+                          Files.deleteIfExists(dest.toPath());
+                          continue;
+                      }
+                      File temp = File.createTempFile(name+"-", ".tmp", bin);
+                      try {
+                          try(InputStream in=verified(name,hashes); FileOutputStream out=new FileOutputStream(temp)) {
+                              copy(in,out); out.getFD().sync();
+                          }
+                          Os.chmod(temp.getPath(),0700);
+                          // rename no mesmo diretorio evita substituir um executavel parcialmente.
+                          Os.rename(temp.getPath(),dest.getPath());
+                      } finally { Files.deleteIfExists(temp.toPath()); }
+                  }
+              }
+          ''' + marker)
+          p.write_text(s)
+          p = Path('app/src/main/java/br/org/gretlandroid/MainActivity.java')
+          s = p.read_text()
+          s = s.replace('Gretl Android 1.0.2 • experimental', 'Gretl Android 1.0.3 • experimental')
+          old = 'Adaptação não oficial do Gretl 2026d. Linux ARM64 via PRoot, TigerVNC e noVNC.'
+          assert s.count(old) == 1
+          s = s.replace(old, 'Adaptação não oficial do Gretl 2026d.\\n\\nAdaptação para Android desenvolvida por Thyago Machado da Silva, com apoio do ChatGPT (GPT-6.2).\\n\\nGretl original: Ramu Ramanathan, Allin Cottrell e Riccardo Jack Lucchetti.\\n\\nLinux ARM64 via PRoot, TigerVNC e noVNC.')
+          old = '            p=pb.start();session=p;final Process observed=p;'
+          assert s.count(old) == 1
+          s = s.replace(old, '''            record("Android SDK: "+Build.VERSION.SDK_INT+"; ABIs: "+Arrays.toString(Build.SUPPORTED_ABIS));
+                      record("PRoot: "+new File(files.bin,"proot").getPath());
+                      record("Rootfs: "+files.root.getPath());
+                      try {
+                          ProcessBuilder probe=new ProcessBuilder(new File(files.bin,"proot").getPath(),"-V").redirectErrorStream(true);
+                          probe.environment().putAll(env);
+                          Process version=probe.start();
+                          try {
+                              if(version.waitFor(10,TimeUnit.SECONDS)) {
+                                  try(BufferedReader r=new BufferedReader(new InputStreamReader(version.getInputStream()))) {
+                                      String line; while((line=r.readLine())!=null) record(line);
+                                  }
+                                  record("PRoot -V: exit="+version.exitValue());
+                              } else { record("PRoot -V: timeout"); }
+                          } finally { if(version.isAlive())version.destroyForcibly(); }
+                      } catch(Exception ex){ record("PRoot -V: "+ex); }
+                      p=pb.start();session=p;final Process observed=p;''')
+          old = 'if(!p.isAlive())throw new IOException("A sessão Linux terminou. Consulte Registro.");'
+          assert s.count(old) == 1
+          s = s.replace(old, 'if(!p.isAlive()) { reader.join(1000); throw new IOException("A sessão Linux terminou (código "+p.exitValue()+"). Consulte Registro."); }')
+          p.write_text(s)
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          assert 'versionCode 3' in s and "versionName '1.0.2'" in s
+          p.write_text(s.replace('versionCode 3', 'versionCode 4').replace("versionName '1.0.2'", "versionName '1.0.3'"))
+          PYPROOT
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -220,7 +306,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.2-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.3-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -228,7 +314,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0.2-APK
+          name: GretlAndroid-v1.0.3-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

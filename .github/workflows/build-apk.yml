@@ -325,6 +325,114 @@ jobs:
           assert 'versionCode 4' in s and "versionName '1.0.3'" in s
           p.write_text(s.replace('versionCode 4','versionCode 5').replace("versionName '1.0.3'","versionName '1.0.4'"))
           PYMODES
+      - name: Corrigir autenticacao X11 sem hardlinks e atualizar launcher
+        run: |
+          cat > linux/start-session.sh <<'SESSION13'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          export HOME=/home/gretl LANG=pt_BR.UTF-8 LANGUAGE=pt_BR:pt LC_ALL=pt_BR.UTF-8
+          export PATH=/usr/local/bin:/usr/bin:/bin
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+          export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2
+          export DISPLAY=":${1:?display}"
+          VNC_PORT=${2:?vnc port}; WEB_PORT=${3:?web port}; GEOMETRY=${4:-1280x800}; MODE=${5:-normal}
+          mkdir -p "$HOME/Projetos" /tmp/.X11-unix
+          chmod 1777 /tmp/.X11-unix
+          XDG_RUNTIME_DIR=$(mktemp -d /tmp/gretl-runtime.XXXXXXXX)
+          export XDG_RUNTIME_DIR
+          export XAUTHORITY="$XDG_RUNTIME_DIR/Xauthority"
+          pids=()
+          cleanup() {
+            trap - EXIT
+            for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+            for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+            rm -rf -- "$XDG_RUNTIME_DIR"
+          }
+          trap cleanup EXIT
+          trap 'exit 0' TERM INT HUP
+          cd "$HOME/Projetos"
+          IFS= read -r password
+          printf '%s\n' "$password" | tigervncpasswd -f > "$XDG_RUNTIME_DIR/vnc.pass"
+          unset password
+          # Write a private Xauthority record without xauth's hard-link locking.
+          python3 - <<'PYAUTHA'
+          import os, struct
+          p = os.environ['XAUTHORITY']
+          number = os.environ['DISPLAY'].removeprefix(':').split('.')[0].encode('ascii')
+          assert number.isdigit()
+          fields = (b'', number, b'MIT-MAGIC-COOKIE-1', os.urandom(16))
+          fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(fd, 'wb') as f:
+              f.write(struct.pack('!H', 65535)) # FamilyWild, private cookie for this session
+              for field in fields:
+                  f.write(struct.pack('!H', len(field)) + field)
+          print('GRETL_XAUTH_OK', flush=True)
+          PYAUTHA
+          # The X server's display lock can also use link(2). Only disable that
+          # lock when necessary; keep X11 authentication and VNC password enabled.
+          lockargs=()
+          printf 'lock-test' > "$XDG_RUNTIME_DIR/lock-probe"
+          if [[ "$MODE" == x11-smoke ]] || ! ln "$XDG_RUNTIME_DIR/lock-probe" "$XDG_RUNTIME_DIR/lock-probe-link" 2>/dev/null; then
+            lockargs=(-nolock)
+            echo 'GRETL_X11_LOCK: sem hardlinks (-nolock)'
+          else
+            echo 'GRETL_X11_LOCK: normal'
+          fi
+          rm -f "$XDG_RUNTIME_DIR/lock-probe" "$XDG_RUNTIME_DIR/lock-probe-link"
+          echo 'GRETL_X11_START'
+          Xtigervnc "$DISPLAY" "${lockargs[@]}" -geometry "$GEOMETRY" -depth 24 -localhost yes -rfbport "$VNC_PORT" -SecurityTypes VncAuth -PasswordFile "$XDG_RUNTIME_DIR/vnc.pass" -auth "$XAUTHORITY" -nolisten tcp &
+          pids+=("$!")
+          for i in {1..80}; do
+            xdpyinfo >/dev/null 2>&1 && break
+            if ! kill -0 "${pids[0]}" 2>/dev/null; then echo 'GRETL_X11: servidor encerrou antes de responder'; exit 11; fi
+            sleep .25
+          done
+          xdpyinfo >/dev/null 2>&1 || { echo 'GRETL_X11: cliente X11 nao conseguiu conectar'; exit 12; }
+          echo 'GRETL_X11_READY'
+          if [[ "$MODE" == x11-smoke ]]; then exit 0; fi
+          openbox & pids+=("$!")
+          websockify --web=/usr/share/novnc "127.0.0.1:$WEB_PORT" "127.0.0.1:$VNC_PORT" & pids+=("$!")
+          gretl & pids+=("$!")
+          echo 'GRETL_GUI_START'
+          wait -n "${pids[@]}"
+          SESSION13
+          bash -n linux/start-session.sh
+          python3 - <<'PYXAUTH13'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java')
+          s=p.read_text()
+          anchor='    void prepare(Status status) throws Exception {'
+          assert s.count(anchor)==1
+          method=r"""    // Update the startup script even if the rootfs has already been extracted.
+              void refreshSessionScript() throws Exception {
+                  File dir = new File(root,"opt/gretl-mobile"); mkdir(dir);
+                  File dest = new File(dir,"start-session.sh");
+                  File temp = File.createTempFile("session-", ".tmp", dir);
+                  try {
+                      try(InputStream in=verified("start-session.sh",manifest()); FileOutputStream out=new FileOutputStream(temp)) {
+                          copy(in,out); out.getFD().sync();
+                      }
+                      Os.chmod(temp.getPath(),0700);
+                      Os.rename(temp.getPath(),dest.getPath());
+                  } finally { Files.deleteIfExists(temp.toPath()); }
+              }
+          """
+          s=s.replace(anchor,method+anchor);p.write_text(s)
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          old='files.prepare(t->state(t,false)); if(stopped)return;'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n            files.refreshSessionScript(); record("GRETL_SESSION_SCRIPT_1_0_5_OK");')
+          s=s.replace('Gretl Android 1.0.4 • experimental','Gretl Android 1.0.5 • experimental')
+          assert 'Thyago Machado da Silva' in s
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          assert 'versionCode 5' in s and "versionName '1.0.4'" in s
+          p.write_text(s.replace('versionCode 5','versionCode 6').replace("versionName '1.0.4'","versionName '1.0.5'"))
+          p=Path('linux/Dockerfile');s=p.read_text()
+          s += '\n# Validate actual TigerVNC X11 authentication with the new launcher.\nRUN printf \'%s\\n\' testpass | timeout 60 /opt/gretl-mobile/start-session.sh 77 5977 6080 640x480 x11-smoke\n'
+          p.write_text(s)
+          PYXAUTH13
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -332,6 +440,8 @@ jobs:
           cd app/src/main/assets
           mv rootfs.tar.gz rootfs.bin
           sed -i 's/  rootfs\.tar\.gz$/  rootfs.bin/' SHA256SUMS
+          cp "$GITHUB_WORKSPACE/linux/start-session.sh" start-session.sh
+          sha256sum start-session.sh >> SHA256SUMS
           sha256sum -c SHA256SUMS
           gzip -t rootfs.bin
           python3 - <<'PYTAR'
@@ -378,7 +488,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.4-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.5-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -386,7 +496,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0.4-APK
+          name: GretlAndroid-v1.0.5-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

@@ -253,6 +253,78 @@ jobs:
           assert 'versionCode 3' in s and "versionName '1.0.2'" in s
           p.write_text(s.replace('versionCode 3', 'versionCode 4').replace("versionName '1.0.2'", "versionName '1.0.3'"))
           PYPROOT
+      - name: Testar e selecionar modo de execucao PRoot no Android
+        run: |
+          python3 - <<'PYMODES'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java')
+          s=p.read_text()
+          old='env.put("PROOT_NO_SECCOMP","1");'
+          assert s.count(old)==1
+          # Test both tracer modes rather than assuming the previous forced setting works.
+          s=s.replace(old,'env.remove("PROOT_NO_SECCOMP");')
+          old='            p=pb.start();session=p;final Process observed=p;'
+          assert s.count(old)==1
+          s=s.replace(old,'''            if (!selectProotMode(cmd,env,tmp)) {
+                          throw new IOException("Nenhum modo do PRoot passou no teste de arquivos Linux. Consulte Registro.");
+                      }
+                      p=pb.start();session=p;final Process observed=p;''')
+          anchor='    private void restart(){'
+          assert s.count(anchor)==1
+          methods=r'''    // Validate basic Linux syscalls before starting the graphical session.
+              // The Android system security policy is unchanged in both modes.
+              private boolean selectProotMode(List<String> sessionCmd, Map<String,String> env, File tmp) throws Exception {
+                  int shell=sessionCmd.indexOf("/bin/bash");
+                  if(shell<0) throw new IOException("Comando de teste Linux inválido");
+                  String guestProbe="/tmp/gretl-probe-"+UUID.randomUUID().toString();
+                  List<String> args=new ArrayList<>(sessionCmd.subList(0,shell+1));
+                  args.addAll(Arrays.asList("-c",
+                      "set -eu; test \"$(/bin/pwd -P)\" = /home/gretl; " +
+                      "mkdir -- \"$1\"; trap 'rm -rf -- \"$1\"' EXIT; " +
+                      "printf OK > \"$1/check\"; test \"$(cat \"$1/check\")\" = OK; " +
+                      "gretlcli --version; printf '\\nGRETL_PROOT_PROBE_OK\\n'",
+                      "gretl-probe",guestProbe));
+                  for(boolean noSeccomp:new boolean[]{false,true}) {
+                      args.set(args.size()-1,guestProbe+(noSeccomp?"-ptrace":"-auto"));
+                      String mode=noSeccomp?"ptrace sem acelerador":"acelerador seccomp automático";
+                      record("PRoot teste: "+mode);
+                      ProcessBuilder test=new ProcessBuilder(args).redirectErrorStream(true);
+                      test.environment().clear();test.environment().putAll(env);
+                      if(noSeccomp)test.environment().put("PROOT_NO_SECCOMP","1");
+                      else test.environment().remove("PROOT_NO_SECCOMP");
+                      File output=File.createTempFile("probe-",".log",tmp);
+                      test.redirectOutput(output);
+                      Process q=null;
+                      try {
+                          q=test.start();q.getOutputStream().close();
+                          boolean ended=q.waitFor(45,TimeUnit.SECONDS);
+                          if(!ended){record("PRoot teste: timeout");q.destroyForcibly();q.waitFor(3,TimeUnit.SECONDS);}
+                          String report;
+                          try(InputStream in=new FileInputStream(output)) {
+                              byte[] data=new byte[16384]; int used=0,n;
+                              while(used<data.length&&(n=in.read(data,used,data.length-used))>0)used+=n;
+                              report=new String(data,0,used,java.nio.charset.StandardCharsets.UTF_8);
+                          }
+                          record(report);
+                          if(ended)record("PRoot teste: código "+q.exitValue());
+                          if(ended&&q.exitValue()==0&&report.contains("GRETL_PROOT_PROBE_OK")) {
+                              if(noSeccomp)env.put("PROOT_NO_SECCOMP","1");else env.remove("PROOT_NO_SECCOMP");
+                              record("Modo selecionado: "+mode);return true;
+                          }
+                      } catch(IOException ex){record("PRoot teste: "+ex);}
+                      finally {if(q!=null&&q.isAlive())q.destroyForcibly();Files.deleteIfExists(output.toPath());}
+                  }
+                  return false;
+              }
+          '''
+          s=s.replace(anchor,methods+anchor)
+          assert 'Thyago Machado da Silva' in s
+          s=s.replace('Gretl Android 1.0.3 • experimental','Gretl Android 1.0.4 • experimental')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          assert 'versionCode 4' in s and "versionName '1.0.3'" in s
+          p.write_text(s.replace('versionCode 4','versionCode 5').replace("versionName '1.0.3'","versionName '1.0.4'"))
+          PYMODES
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -306,7 +378,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.3-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.4-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -314,7 +386,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0.3-APK
+          name: GretlAndroid-v1.0.4-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

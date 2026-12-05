@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.1.1
+name: Compilar Gretl Android v1.1.2
 on:
   workflow_dispatch:
     inputs:
@@ -690,6 +690,114 @@ jobs:
           p=Path('app/build.gradle');s=p.read_text();assert 'versionCode 8' in s and "versionName '1.1.0'" in s;p.write_text(s.replace('versionCode 8','versionCode 9').replace("versionName '1.1.0'","versionName '1.1.1'"))
           PYUI16
           bash -n linux/start-session.sh
+      - name: Toque sem cursor e acesso a pastas Android Gretl 1.1.2
+        run: |
+          python3 - <<'PYMOBILE17'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          def rep(a,b):
+           global s
+           assert s.count(a)==1,(a,s.count(a))
+           s=s.replace(a,b)
+          rep('private static final int IMPORT=101, EXPORT=102;', 'private static final int IMPORT=101, EXPORT=102, FOLDER=103, STORAGE_PERMISSION=104;')
+          rep('GRETL_SESSION_SCRIPT_1_1_1_OK','GRETL_SESSION_SCRIPT_1_1_2_OK')
+          rep('Gretl Android 1.1.1','Gretl Android 1.1.2')
+          rep('private int pageGeneration=0;', 'private int pageGeneration=0; private boolean touchMode=true; private volatile boolean directSession=false;')
+          rep('applyViewerStyle();waitForViewer(generation,0);','applyViewerStyle();applyTouchStyle();waitForViewer(generation,0);')
+          rep('"Diagnóstico","Sobre"','"Diagnóstico","Sobre","Pasta de trabalho","Acesso direto ao celular","Mostrar/ocultar cursor"')
+          rep('case 7:about();break;default:', 'case 7:about();break;case 8:chooseFolder();break;case 9:storageOptions();break;case 10:touchMode=!touchMode;applyTouchStyle();break;default:')
+          # Input source detection does not swallow or synthesize any event.
+          anchor='    private void waitForViewer('
+          assert s.count(anchor)==1
+          methods=r"""    private void applyTouchStyle(){if(web==null||port<0||stopped)return;
+                  web.evaluateJavascript("(function(){var s=document.getElementById('gretl-touch-style');if(!s){s=document.createElement('style');s.id='gretl-touch-style';document.head.appendChild(s);}s.textContent='html.gretl-touch canvas{cursor:none!important} html.gretl-touch body>canvas[style*=\\\"65535\\\"]{opacity:0!important}';document.documentElement.classList.toggle('gretl-touch',"+(touchMode?"true":"false")+");})()",null);
+              }
+              private void updateInputMode(MotionEvent ev){if(ev.getPointerCount()==0)return;int tool=ev.getToolType(0);boolean next=touchMode;
+                  if(tool==MotionEvent.TOOL_TYPE_FINGER||tool==MotionEvent.TOOL_TYPE_STYLUS||tool==MotionEvent.TOOL_TYPE_ERASER)next=true;
+                  else if(tool==MotionEvent.TOOL_TYPE_MOUSE||ev.isFromSource(InputDevice.SOURCE_MOUSE))next=false;
+                  if(next!=touchMode){touchMode=next;applyTouchStyle();}
+              }
+              @Override public boolean dispatchTouchEvent(MotionEvent ev){if(ev.getActionMasked()==MotionEvent.ACTION_DOWN)updateInputMode(ev);return super.dispatchTouchEvent(ev);}
+              @Override public boolean dispatchGenericMotionEvent(MotionEvent ev){updateInputMode(ev);return super.dispatchGenericMotionEvent(ev);}
+              private android.content.SharedPreferences storagePrefs(){return getSharedPreferences("gretl-storage",MODE_PRIVATE);}
+              private static final String READ_STORAGE=android.Manifest.permission.READ_EXTERNAL_STORAGE, WRITE_STORAGE=android.Manifest.permission.WRITE_EXTERNAL_STORAGE;
+              private boolean storageGranted(){return checkSelfPermission(READ_STORAGE)==android.content.pm.PackageManager.PERMISSION_GRANTED&&checkSelfPermission(WRITE_STORAGE)==android.content.pm.PackageManager.PERMISSION_GRANTED;}
+              private File sharedRoot(){if(!storagePrefs().getBoolean("direct",false)||!storageGranted())return null;
+                  try{if(Build.VERSION.SDK_INT>=29&&!Environment.isExternalStorageLegacy())return null;
+                      File f=Environment.getExternalStorageDirectory().getCanonicalFile();if(f.isDirectory()&&f.canRead()&&f.list()!=null)return f;
+                  }catch(Exception e){record("Armazenamento direto: "+e);}return null;
+              }
+              private void storageOptions(){if(busy){toast("Aguarde a inicialização.");return;}
+                  boolean active=storagePrefs().getBoolean("direct",false);
+                  if(active){new AlertDialog.Builder(this).setTitle("Acesso direto").setMessage("Desativar o acesso direto ao armazenamento? Salve os trabalhos abertos. O Gretl será reiniciado. Para revogar também a permissão do Android, use Configurações > Aplicativos > Gretl > Permissões.").setPositiveButton("Desativar",(d,w)->{storagePrefs().edit().putBoolean("direct",false).apply();restart();}).setNegativeButton("Cancelar",null).show();return;}
+                  new AlertDialog.Builder(this).setTitle("Pastas do celular").setMessage("O acesso direto permite abrir e salvar nas pastas compartilhadas do Android pelo Gretl, sem copiar para Projetos. A permissão de armazenamento pode abranger outros arquivos compartilhados; use apenas dados e scripts confiáveis. O Android pode limitar este acesso. Salve os trabalhos abertos antes de continuar; a sessão será reiniciada.").setPositiveButton("Autorizar",(d,w)->{if(storageGranted())enableDirectStorage();else requestPermissions(new String[]{READ_STORAGE,WRITE_STORAGE},STORAGE_PERMISSION);}).setNegativeButton("Usar seletor nativo",(d,w)->chooseFolder()).show();
+              }
+              private void enableDirectStorage(){storagePrefs().edit().putBoolean("direct",true).apply();if(sharedRoot()==null){storagePrefs().edit().putBoolean("direct",false).apply();toast("O Android não liberou caminhos diretos. Use Importar, Exportar ou Pasta de trabalho.");return;}restart();}
+              @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){super.onRequestPermissionsResult(code,permissions,results);if(code==STORAGE_PERMISSION){if(storageGranted())enableDirectStorage();else toast("Permissão não concedida. O seletor de arquivos continua disponível.");}}
+              private void rememberFolder(Intent data){Uri uri=data.getData();if(uri==null)return;int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);try{getContentResolver().takePersistableUriPermission(uri,flags);}catch(SecurityException e){record("Permissão da pasta não persistida: "+e);}
+                  storagePrefs().edit().putString("folder",uri.toString()).apply();
+                  if(directSession){new AlertDialog.Builder(this).setTitle("Pasta de trabalho").setMessage("A pasta será usada ao iniciar o Gretl, se estiver no armazenamento interno compartilhado. Salve os trabalhos abertos antes de reiniciar.").setPositiveButton("Reiniciar",(d,w)->restart()).setNegativeButton("Mais tarde",null).show();}
+                  else toast("Pasta lembrada para os seletores Importar e Exportar.");
+              }
+              private void chooseFolder(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);initialFolder(i);try{startActivityForResult(i,FOLDER);}catch(ActivityNotFoundException e){toast("Seletor de pastas indisponível.");}}
+              private void initialFolder(Intent i){String raw=storagePrefs().getString("folder",null);if(raw==null)return;try{Uri tree=Uri.parse(raw);Uri document=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree));i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,document);}catch(Exception ignored){}}
+              private String guestWorkdir(File root){String raw=storagePrefs().getString("folder",null);if(raw!=null)try{Uri tree=Uri.parse(raw);if("com.android.externalstorage.documents".equals(tree.getAuthority())){String id=android.provider.DocumentsContract.getTreeDocumentId(tree);if(id.startsWith("primary:")){String relative=id.substring(8);File selected=new File(root,relative).getCanonicalFile();if(selected.toPath().startsWith(root.toPath())&&selected.isDirectory()&&selected.canRead()&&selected.getPath().indexOf('\n')<0&&selected.getPath().indexOf('\r')<0){String suffix=root.toPath().relativize(selected.toPath()).toString();return suffix.isEmpty()?"/Celular":"/Celular/"+suffix;}}}}catch(Exception e){record("Pasta de trabalho: "+e);}
+                  return new File(root,"Documents").isDirectory()?"/Celular/Documents":"/Celular";
+              }
+              private void configureStorage(List<String> cmd){directSession=false;File root=sharedRoot();if(root==null)return;try{File mount=new File(files.root,"Celular");if(!mount.isDirectory()&&!mount.mkdirs())throw new IOException("Não foi possível preparar ponto de acesso");int env=cmd.indexOf("/usr/bin/env");int shell=cmd.indexOf("/bin/bash");if(env<0||shell<0)throw new IOException("Comando Linux inválido");cmd.add(shell,"GRETL_MOBILE_WORKDIR="+guestWorkdir(root));cmd.add(env,"-b");cmd.add(env+1,root.getPath()+":/Celular");directSession=true;record("GRETL_ANDROID_STORAGE_DIRECT: /Celular");}catch(Exception e){record("Armazenamento direto indisponível: "+e);}}
+          """
+          # The CSS selector is quoted inside a JS single-quoted string. Keep Java escaping exact.
+          methods=methods.replace(r'\\\"65535\\\"',r'\"65535\"')
+          s=s.replace(anchor,methods+anchor)
+          rep('ProcessBuilder pb=new ProcessBuilder(cmd).redirectErrorStream(true);','configureStorage(cmd); ProcessBuilder pb=new ProcessBuilder(cmd).redirectErrorStream(true);')
+          # Check the guest's access as well as the Java permission; retry without a bind on failure.
+          rep('"test $(id -u) = 1000; gretlcli --version;',r'"if [ -n \"${GRETL_MOBILE_WORKDIR:-}\" ]; then test -d \"$GRETL_MOBILE_WORKDIR\"; test -r \"$GRETL_MOBILE_WORKDIR\"; test -x \"$GRETL_MOBILE_WORKDIR\"; ls -A \"$GRETL_MOBILE_WORKDIR\" >/dev/null; fi; test $(id -u) = 1000; gretlcli --version;')
+          rep('if (!selectProotMode(cmd,env,tmp)) {','''boolean modeOK=selectProotMode(cmd,env,tmp);
+                      if(!modeOK&&directSession){
+                          record("GRETL_ANDROID_STORAGE_FALLBACK");directSession=false;
+                          storagePrefs().edit().putBoolean("direct",false).apply();
+                          for(int j=cmd.size()-1;j>=0;j--){String arg=cmd.get(j);if(arg.startsWith("GRETL_MOBILE_WORKDIR="))cmd.remove(j);else if(arg.endsWith(":/Celular")&&j>0&&"-b".equals(cmd.get(j-1))){cmd.remove(j);cmd.remove(j-1);j--;}}
+                          pb.command(cmd);modeOK=selectProotMode(cmd,env,tmp);
+                          toast("O acesso direto não funcionou. O seletor nativo continua disponível.");
+                      }
+                      if (!modeOK) {''')
+
+          rep('startActivityForResult(i,IMPORT);','initialFolder(i);startActivityForResult(i,IMPORT);')
+          rep('startActivityForResult(i,EXPORT);','initialFolder(i);startActivityForResult(i,EXPORT);')
+          rep('if(request==IMPORT){','if(request==FOLDER){rememberFolder(data);return;}\n        if(request==IMPORT){')
+          # Do not erase existing noVNC settings; always disable the artificial dot pointer in URL.
+          rep('&resize=scale&password=','&resize=scale&show_dot=false&password=')
+          # Keep native import/export as fallback; direct users save from original Gretl file chooser.
+          rep('private void pickExport(){File[] fs=', 'private void pickExport(){if(directSession){new AlertDialog.Builder(this).setTitle("Salvar no celular").setMessage("No Gretl, use Arquivo > Salvar como e escolha uma pasta em /Celular. Para exportar arquivos antigos da área Projetos, toque em Continuar.").setPositiveButton("Continuar",(d,w)->pickProjectExport()).setNegativeButton("OK",null).show();return;}pickProjectExport();}\n    private void pickProjectExport(){File[] fs=')
+          p.write_text(s)
+          p=Path('app/src/main/AndroidManifest.xml');s=p.read_text();rep('<uses-permission android:name="android.permission.INTERNET"/>','''<uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>''');p.write_text(s)
+          p=Path('linux/start-session.sh');s=p.read_text()
+          # Set a working directory without destroying existing recent files or preferences.
+          rep('cd "$HOME/Projetos"', '''WORKDIR="$HOME/Projetos"
+          if [[ -n "${GRETL_MOBILE_WORKDIR:-}" ]]; then
+            case "$GRETL_MOBILE_WORKDIR" in /Celular|/Celular/*)
+              if [[ -d "$GRETL_MOBILE_WORKDIR" && -r "$GRETL_MOBILE_WORKDIR" && -x "$GRETL_MOBILE_WORKDIR" ]]; then WORKDIR="$GRETL_MOBILE_WORKDIR"; fi;;
+            esac
+          fi
+          cd "$WORKDIR" || cd "$HOME/Projetos"
+          export GRETL_STARTDIR="$PWD"
+          python3 - <<'PYWORKDIR'
+          from pathlib import Path
+          import os,re
+          p=Path(os.environ['HOME'])/'.gretl2rc'
+          lines=p.read_bytes().decode('utf-8','surrogateescape').splitlines(keepends=True) if p.exists() else ['# gretl config file\\n']
+          cut=next((i for i,line in enumerate(lines) if line.startswith('recent')),len(lines))
+          first=[line for line in lines[:cut] if not re.match(r'^(usecwd|workdir)\\s*=',line)]
+          text=''.join(first).rstrip('\\n')+'\\nusecwd = 1\\nworkdir = '+os.environ['GRETL_STARTDIR']+'\\n'+''.join(lines[cut:])
+          tmp=p.with_name('.gretl2rc.workdir.tmp');tmp.write_bytes(text.encode('utf-8','surrogateescape'));tmp.replace(p)
+          print('GRETL_WORKDIR_OK',os.environ['GRETL_STARTDIR'],flush=True)
+          PYWORKDIR''')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text();rep('versionCode 9','versionCode 10');rep("versionName '1.1.1'","versionName '1.1.2'");p.write_text(s)
+          PYMOBILE17
+          bash -n linux/start-session.sh
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -746,7 +854,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.1-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.2-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -754,7 +862,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.1.1-APK
+          name: GretlAndroid-v1.1.2-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

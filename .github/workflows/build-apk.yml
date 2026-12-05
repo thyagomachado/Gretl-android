@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.0
+name: Compilar Gretl Android v1.1.0
 on:
   workflow_dispatch:
     inputs:
@@ -433,6 +433,137 @@ jobs:
           s += '\n# Validate actual TigerVNC X11 authentication with the new launcher.\nRUN printf \'%s\\n\' testpass | timeout 60 /opt/gretl-mobile/start-session.sh 77 5977 6080 640x480 x11-smoke\n'
           p.write_text(s)
           PYXAUTH13
+      - name: Corrigir carregamento de imagens GTK no PRoot e testar janela Gretl
+        run: |
+          python3 - <<'PYGTK14'
+          from pathlib import Path
+          p=Path('linux/start-session.sh');s=p.read_text()
+          old='if [[ "$MODE" == x11-smoke ]] || ! ln'
+          assert s.count(old)==1
+          s=s.replace(old,'if [[ "$MODE" == x11-smoke || "$MODE" == gui-smoke ]] || ! ln')
+          old='gretl & pids+=("$!")'
+          assert s.count(old)==1
+          s=s.replace(old,'''# Debian Glycin 2.2 supports this compatibility option. Android app sandbox
+          # remains in place; the nested image-loader sandbox is unavailable in PRoot.
+          export GRETL_HOME=/usr/share/gretl/
+          test -r "${GRETL_HOME}gretl-icons.gresource" || { echo 'GRETL_RESOURCE_MISSING'; exit 21; }
+          echo 'GRETL_GTK_COMPAT: Glycin sem sandbox interno; use apenas arquivos confiaveis'
+          GLYCIN_DISABLE_SANDBOX=i-know-the-risks gretl &
+          gui_pid=$!; pids+=("$gui_pid")''')
+          old="echo 'GRETL_GUI_START'\nwait -n"
+          assert s.count(old)==1
+          s=s.replace(old,'''echo 'GRETL_GUI_START'
+          if [[ "$MODE" == gui-smoke ]]; then
+            found=0
+            for i in {1..120}; do
+              kill -0 "$gui_pid" 2>/dev/null || { echo 'GRETL_GUI_EXIT_EARLY'; exit 22; }
+              windows=$(xwininfo -root -tree 2>/dev/null || true)
+              if grep -Ei '\("gretl[^"]*"|"gretl[^"]*"[[:space:]]*:' <<< "$windows" >/dev/null; then
+                found=1; break
+              fi
+              sleep .5
+            done
+            [[ "$found" == 1 ]] || { echo 'GRETL_GUI_WINDOW_MISSING'; exit 23; }
+            sleep 12
+            kill -0 "$gui_pid" 2>/dev/null || { echo 'GRETL_GUI_EXIT_EARLY'; exit 24; }
+            xwininfo -root -tree
+            echo 'GRETL_GUI_SMOKE_OK'
+            exit 0
+          fi
+          wait -n''')
+          p.write_text(s)
+          p=Path('linux/Dockerfile');s=p.read_text()
+          assert s.count('640x480 x11-smoke')==1
+          s=s.replace('timeout 60 /opt/gretl-mobile/start-session.sh 77 5977 6080 640x480 x11-smoke','timeout 120 /opt/gretl-mobile/start-session.sh 77 5977 6080 1280x800 gui-smoke')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          assert 'versionCode 6' in s and "versionName '1.0.5'" in s
+          p.write_text(s.replace('versionCode 6','versionCode 7').replace("versionName '1.0.5'","versionName '1.0.6'"))
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          assert 'GRETL_SESSION_SCRIPT_1_0_5_OK' in s and 'Thyago Machado da Silva' in s
+          s=s.replace('GRETL_SESSION_SCRIPT_1_0_5_OK','GRETL_SESSION_SCRIPT_1_0_6_OK')
+          s=s.replace('Gretl Android 1.0.5 • experimental','Gretl Android 1.0.6 • experimental')
+          p.write_text(s)
+          PYGTK14
+          bash -n linux/start-session.sh
+      - name: Integrar interface Android Gretl 1.1.0
+        run: |
+          python3 - <<'PYUI15'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          assert 'GRETL_SESSION_SCRIPT_1_0_6_OK' in s and 'Thyago Machado da Silva' in s
+          s=s.replace('GRETL_SESSION_SCRIPT_1_0_6_OK','GRETL_SESSION_SCRIPT_1_1_0_OK')
+          s=s.replace('private File exportFile;', '''private LinearLayout toolbar, splash; private Button keyboardButton, menuButton;
+              private boolean connected=false, technicalControls=false, fullScreen=false;
+              private int pageGeneration=0;
+              private String geometry="1280x800";
+              private static final int BLUE=0xff193c53, WHITE=0xffffffff, LIGHT=0xffd6e5ed;
+              private File exportFile;''')
+          a=s.index('    @Override public void onCreate(Bundle state)'); b=s.index('    private void record(',a)
+          s=s[:a]+'''    @Override public void onCreate(Bundle saved){super.onCreate(saved);files=new RuntimeFiles(this);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  getWindow().setStatusBarColor(BLUE);getWindow().setNavigationBarColor(BLUE);
+                  LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+                  toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setBackgroundColor(BLUE);toolbar.setPadding(dp(8),0,dp(4),0);
+                  ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.ic_gretl);toolbar.addView(mark,new LinearLayout.LayoutParams(dp(32),dp(32)));
+                  TextView brand=new TextView(this);brand.setText("Gretl");brand.setTextSize(19);brand.setTypeface(null,android.graphics.Typeface.BOLD);brand.setTextColor(WHITE);brand.setPadding(dp(8),0,0,0);toolbar.addView(brand,new LinearLayout.LayoutParams(0,dp(48),1));brand.setGravity(Gravity.CENTER_VERTICAL);
+                  importButton=action(toolbar,"Importar",()->pickImport());exportButton=action(toolbar,"Exportar",()->pickExport());
+                  keyboardButton=action(toolbar,"Teclado",()->toggleKeyboard());
+                  menuButton=action(toolbar,"⋮",()->showMenu());menuButton.setContentDescription("Mais opções");
+                  FrameLayout content=new FrameLayout(this);web=new WebView(this);web.setBackgroundColor(WHITE);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setBuiltInZoomControls(false);WebView.setWebContentsDebuggingEnabled(false);
+                  web.setWebViewClient(new WebViewClient(){
+                      boolean allowed(Uri u){return "http".equals(u.getScheme())&&"127.0.0.1".equals(u.getHost())&&u.getPort()==port;}
+                      @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){return !allowed(req.getUrl());}
+                      @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){return allowed(req.getUrl())?null:new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));}
+                      @Override public void onPageFinished(WebView v,String url){if(!stopped&&allowed(Uri.parse(url))){int generation=++pageGeneration;applyViewerStyle();waitForViewer(generation,0);}}
+                  });
+                  content.addView(web,new FrameLayout.LayoutParams(-1,-1));
+                  splash=new LinearLayout(this);splash.setOrientation(LinearLayout.VERTICAL);splash.setGravity(Gravity.CENTER);splash.setPadding(dp(24),dp(24),dp(24),dp(24));splash.setBackgroundColor(BLUE);splash.setClickable(true);
+                  ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.ic_gretl);splash.addView(logo,new LinearLayout.LayoutParams(dp(80),dp(80)));
+                  splash.addView(splashText("Gretl Android",28,WHITE));splash.addView(splashText("Econometria e análise estatística",16,LIGHT));
+                  ProgressBar progress=new ProgressBar(this);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xff89d7ac));LinearLayout.LayoutParams progressParams=new LinearLayout.LayoutParams(dp(36),dp(36));progressParams.topMargin=dp(24);splash.addView(progress,progressParams);
+                  status=splashText("Preparando o Gretl…",15,WHITE);splash.addView(status);splash.addView(splashText("Adaptação por Thyago Machado da Silva\\nCom apoio do ChatGPT — GPT-6.2",12,LIGHT));
+                  restartButton=action(splash,"Tentar novamente",()->restart());restartButton.setVisibility(View.GONE);
+                  content.addView(splash,new FrameLayout.LayoutParams(-1,-1));layout.addView(toolbar);layout.addView(content,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+                  importButton.setEnabled(false);exportButton.setEnabled(false);keyboardButton.setEnabled(false);web.post(()->start());
+              }
+              private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
+              private TextView splashText(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(8),0,dp(8));return t;}
+              private Button action(LinearLayout row,String title,Runnable run){Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextColor(WHITE);b.setTextSize(12);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(8),0,dp(8),0);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),null,new android.graphics.drawable.ColorDrawable(WHITE)));b.setOnClickListener(v->run.run());row.addView(b,new LinearLayout.LayoutParams(-2,dp(48)));return b;}
+              private void about(){new AlertDialog.Builder(this).setTitle("Gretl Android 1.1.0").setMessage("Adaptação não oficial do Gretl 2026d.\\n\\nAdaptação para Android desenvolvida por Thyago Machado da Silva, com apoio do ChatGPT (GPT-6.2).\\n\\nGretl original: Ramu Ramanathan, Allin Cottrell e Riccardo Jack Lucchetti.\\n\\nLinux ARM64 via PRoot, TigerVNC e noVNC. GPL e licenças de terceiros acompanham o projeto.\\n\\nModo de compatibilidade de imagens: utilize apenas arquivos confiáveis.").setPositiveButton("OK",null).show();}
+              private void showMenu(){PopupMenu menu=new PopupMenu(this,menuButton);String[] items={"Importar arquivos","Exportar projetos","Teclado","Tela cheia","Controles técnicos","Reiniciar","Diagnóstico","Sobre"};for(int i=0;i<items.length;i++)menu.getMenu().add(0,i,i,items[i]);for(int i=0;i<4;i++)menu.getMenu().findItem(i).setEnabled(connected);menu.getMenu().findItem(5).setEnabled(!busy);menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){case 0:pickImport();break;case 1:pickExport();break;case 2:toggleKeyboard();break;case 3:setFullScreen(true);break;case 4:technicalControls=!technicalControls;applyViewerStyle();if(technicalControls&&connected)toast("Controles de toque, escala e teclado disponíveis na lateral.");break;case 5:new AlertDialog.Builder(this).setMessage("Salve os trabalhos abertos antes de reiniciar. Continuar?").setPositiveButton("Reiniciar",(d,w)->restart()).setNegativeButton("Cancelar",null).show();break;case 6:showLog();break;case 7:about();break;default:return false;}return true;});menu.show();}
+              private void setFullScreen(boolean enabled){fullScreen=enabled;toolbar.setVisibility(enabled?View.GONE:View.VISIBLE);getWindow().getDecorView().setSystemUiVisibility(enabled?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_STABLE:0);if(enabled)toast("Para voltar à barra do Gretl, use Voltar.");}
+              private void applyViewerStyle(){if(port<0||stopped)return;web.evaluateJavascript("(function(){var s=document.getElementById('gretl-native-style');if(!s){s=document.createElement('style');s.id='gretl-native-style';document.head.appendChild(s);}s.textContent="+(technicalControls?"''":"':root.noVNC_connected #noVNC_control_bar_anchor{display:none!important;} :root.noVNC_connected #noVNC_hint_anchor{display:none!important;}'")+";})()",null);}
+              private void waitForViewer(int generation,int attempt){if(stopped||generation!=pageGeneration||port<0)return;web.evaluateJavascript("document.documentElement.classList.contains('noVNC_connected')",result->{if(stopped||generation!=pageGeneration)return;if("true".equals(result)){connected=true;splash.setVisibility(View.GONE);importButton.setEnabled(true);exportButton.setEnabled(true);keyboardButton.setEnabled(true);record("GRETL_ANDROID_VIEWER_CONNECTED");}else if(attempt<100){web.postDelayed(()->waitForViewer(generation,attempt+1),300);}else{splash.setVisibility(View.GONE);technicalControls=true;applyViewerStyle();toast("Conexão gráfica não confirmada. Consulte Diagnóstico no menu.");}});}
+              private void toggleKeyboard(){if(!connected)return;web.requestFocus();web.evaluateJavascript("(function(){var t=document.getElementById('noVNC_keyboardinput');if(!t)return false;if(document.activeElement===t){t.blur();return false;}t.focus();try{t.setSelectionRange(t.value.length,t.value.length);}catch(e){}return true;})()",result->{android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(ime==null)return;if("true".equals(result))ime.showSoftInput(web,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);else ime.hideSoftInputFromWindow(web.getWindowToken(),0);});}
+              private void state(String message,boolean ready){runOnUiThread(()->{if(stopped)return;record(message);if(ready){status.setText("Abrindo a interface…");return;}connected=false;importButton.setEnabled(false);exportButton.setEnabled(false);keyboardButton.setEnabled(false);splash.setVisibility(View.VISIBLE);boolean failure=message.startsWith("Falha:")||message.startsWith("Sessão encerrada");if(failure){pageGeneration++;if(fullScreen)setFullScreen(false);status.setText("Não foi possível iniciar ou manter a sessão. Consulte Diagnóstico.");restartButton.setVisibility(View.VISIBLE);restartButton.setEnabled(true);}else{status.setText("Preparando o ambiente de análise…");restartButton.setVisibility(View.GONE);}});}
+          ''' + s[b:]
+          # Fit initial desktop to the actual available viewport; preserve software scaling when device rotates.
+          old='private void start(){if(busy||stopped)return;busy=true;';assert s.count(old)==1
+          s=s.replace(old,'''private void start(){if(busy||stopped)return;int vw=web.getWidth(),vh=web.getHeight();if(vw>0&&vh>0){float d=getResources().getDisplayMetrics().density;double scale=Math.min(1.0,1920.0/Math.max(vw,vh));scale=Math.min(scale,1.5/Math.max(1.0,d));int w=Math.max(640,(int)(vw*scale));int h=Math.max(480,(int)(vh*scale));geometry=w+"x"+h;}busy=true;''')
+          assert s.count('Integer.toString(http),"1280x800"')==1
+          s=s.replace('Integer.toString(http),"1280x800"','Integer.toString(http),geometry')
+          assert s.count('private void restart(){Process old=')==1
+          s=s.replace('private void restart(){Process old=','private void restart(){if(busy||stopped)return;pageGeneration++;connected=false;Process old=')
+          assert s.count('public void onBackPressed(){new AlertDialog')==1
+          s=s.replace('public void onBackPressed(){new AlertDialog','public void onBackPressed(){if(fullScreen){setFullScreen(false);return;}new AlertDialog')
+          p.write_text(s)
+          p=Path('linux/start-session.sh');s=p.read_text();old='openbox & pids+=("$!")';assert s.count(old)==1
+          s=s.replace(old,'''# Use an isolated Openbox config while preserving original dialogs and result windows.
+          python3 - <<'PYOPENBOX'
+          from pathlib import Path
+          p=Path('/etc/xdg/openbox/rc.xml')
+          s=p.read_text()
+          rule='<application title="gretl" type="normal"><decor>no</decor><maximized>yes</maximized></application>'
+          assert s.count('</applications>')==1
+          Path(__import__('os').environ['XDG_RUNTIME_DIR'],'openbox.xml').write_text(s.replace('</applications>',rule+'\\n</applications>'))
+          PYOPENBOX
+          openbox --config-file "$XDG_RUNTIME_DIR/openbox.xml" & pids+=("$!")
+          xsetroot -solid '#ffffff' || true''')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text();assert 'versionCode 7' in s and "versionName '1.0.6'" in s;p.write_text(s.replace('versionCode 7','versionCode 8').replace("versionName '1.0.6'","versionName '1.1.0'"))
+          PYUI15
+          bash -n linux/start-session.sh
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -488,7 +619,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.0.5-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.0-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -496,7 +627,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.0.5-APK
+          name: GretlAndroid-v1.1.0-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

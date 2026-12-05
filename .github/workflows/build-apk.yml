@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.1.3
+name: Compilar Gretl Android v1.2.0
 on:
   workflow_dispatch:
     inputs:
@@ -840,22 +840,106 @@ jobs:
           p=Path('app/build.gradle');s=p.read_text();rep('versionCode 10','versionCode 11');rep("versionName '1.1.2'","versionName '1.1.3'");p.write_text(s)
           PYUID18
           bash -n linux/start-session.sh
+      - name: Ajustar resolucao dinamica ao girar a tela Gretl 1.1.4
+        run: |
+          python3 - <<'PYROT19'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          old='&resize=scale&show_dot=false&password='
+          assert s.count(old)==1
+          s=s.replace(old,'&resize=remote&show_dot=false&password=')
+          assert s.count('Gretl Android 1.1.3')==1
+          s=s.replace('Gretl Android 1.1.3','Gretl Android 1.1.4')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          assert 'versionCode 11' in s and "versionName '1.1.3'" in s
+          p.write_text(s.replace('versionCode 11','versionCode 12').replace("versionName '1.1.3'","versionName '1.1.4'"))
+          PYROT19
+      - name: Otimizar tamanho do Gretl Android 1.2.0
+        run: |
+          python3 - <<'PYXZ20'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java');s=p.read_text()
+          old='new GZIPInputStream(in,65536)';assert s.count(old)==1
+          s=s.replace(old,'new org.tukaani.xz.XZInputStream(new BufferedInputStream(in,65536),32*1024)')
+          p.write_text(s)
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          assert s.count('Gretl Android 1.1.4')==1
+          s=s.replace('Gretl Android 1.1.4','Gretl Android 1.2.0')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          assert 'versionCode 12' in s and "versionName '1.1.4'" in s
+          s=s.replace('versionCode 12','versionCode 13').replace("versionName '1.1.4'","versionName '1.2.0'")
+          assert 'org.tukaani:xz' not in s
+          s += "\ndependencies { implementation 'org.tukaani:xz:1.10' }\n"
+          p.write_text(s)
+          PYXZ20
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
+      - name: Reduzir Linux embarcado e medir economia real
+        run: |
+          set -euo pipefail
+          ASSETS="$GITHUB_WORKSPACE/app/src/main/assets"
+          REPORT="$GITHUB_WORKSPACE/build/runtime/tamanho-runtime.txt"
+          BASELINE=$(stat -c %s "$ASSETS/rootfs.tar.gz")
+          # Preserve every installed package and executable, including licenses,
+          # Gretl manuals/data, solvers, Python, fonts and GPU/software libraries.
+          # Remove only unused UI translations and transient build caches.
+          # Re-test the pruned ARM64 environment before emitting the tar stream.
+          docker run --rm -i --platform linux/arm64 gretl-android:2026d /bin/bash -s <<'SHSLIM' | xz -6 -T2 --check=crc64 -c > "$ASSETS/rootfs.tar.xz.tmp"
+          set -euo pipefail
+          {
+            echo 'GRETL_SLIM: mantendo idiomas ingles e portugues'
+            if [[ -d /usr/share/locale ]]; then
+              find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' ! -name 'pt*' ! -name 'C*' -print0 | xargs -0 -r rm -rf --
+            fi
+            rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+            test -r /usr/share/locale/pt_BR/LC_MESSAGES/gretl.mo
+            test -r /usr/share/gretl/gretl-icons.gresource
+            gretlcli --version
+            gretlcli -b /opt/gretl-mobile/smoke.inp > /tmp/gretl-slim-smoke.log 2>&1
+            cat /tmp/gretl-slim-smoke.log
+            grep -F GRETL_SMOKE_OK /tmp/gretl-slim-smoke.log
+            gnuplot -e "set terminal pngcairo; set output '/tmp/gretl-slim.png'; plot x"
+            test -s /tmp/gretl-slim.png
+            echo GRETL_SLIM_GNUPLOT_OK
+            printf '%s\n' testpass | timeout 120 /opt/gretl-mobile/start-session.sh 77 5977 6080 1280x800 gui-smoke
+            echo GRETL_SLIM_GUI_OK
+          } >&2
+          exec tar --hard-dereference --numeric-owner --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*' --exclude='./run/*' --exclude='./tmp/*' --exclude='./etc/hosts' --exclude='./etc/hostname' --exclude='./etc/resolv.conf' -cf - -C / .
+          SHSLIM
+          xz -t "$ASSETS/rootfs.tar.xz.tmp"
+          mv "$ASSETS/rootfs.tar.xz.tmp" "$ASSETS/rootfs.tar.xz"
+          OPTIMIZED=$(stat -c %s "$ASSETS/rootfs.tar.xz")
+          python3 - "$BASELINE" "$OPTIMIZED" "$REPORT" <<'PYMEASURE'
+          import sys
+          from pathlib import Path
+          before,after=map(int,sys.argv[1:3])
+          assert 0 < after < before, (before,after)
+          report=(f'Linux original gzip: {before} bytes ({before/1e6:.2f} MB)\n'
+                  f'Linux otimizado XZ: {after} bytes ({after/1e6:.2f} MB)\n'
+                  f'Economia: {before-after} bytes ({(before-after)/1e6:.2f} MB; {(1-after/before)*100:.2f}%)\n')
+          Path(sys.argv[3]).write_text(report)
+          print(report, end='')
+          PYMEASURE
+          cd "$ASSETS"
+          sed -i '/  rootfs\.tar\.gz$/d' SHA256SUMS
+          sha256sum rootfs.tar.xz >> SHA256SUMS
+          rm rootfs.tar.gz
       - name: Preparar arquivo Linux para leitura em streaming
         run: |
           cd app/src/main/assets
-          mv rootfs.tar.gz rootfs.bin
-          sed -i 's/  rootfs\.tar\.gz$/  rootfs.bin/' SHA256SUMS
+          mv rootfs.tar.xz rootfs.bin
+          sed -i 's/  rootfs\.tar\.xz$/  rootfs.bin/' SHA256SUMS
           cp "$GITHUB_WORKSPACE/linux/start-session.sh" start-session.sh
           cp "$GITHUB_WORKSPACE/linux/gretl-pt_BR.mo" gretl-pt_BR.mo
           sha256sum start-session.sh gretl-pt_BR.mo >> SHA256SUMS
           sha256sum -c SHA256SUMS
-          gzip -t rootfs.bin
+          xz -t rootfs.bin
           python3 - <<'PYTAR'
           import tarfile
           count = 0
-          with tarfile.open('rootfs.bin', 'r|gz') as tar:
+          with tarfile.open('rootfs.bin', 'r|xz') as tar:
               for entry in tar:
                   assert not entry.islnk(), 'Hardlink restante: ' + entry.name
                   count += 1
@@ -883,8 +967,8 @@ jobs:
                   with z.open(info) as f:
                       if name == 'rootfs.bin':
                           assert info.compress_type == zipfile.ZIP_STORED, 'Linux deve estar sem recompressao no APK'
-                          magic = f.read(2)
-                          assert magic == b'\x1f\x8b', 'Cabecalho gzip invalido'
+                          magic = f.read(6)
+                          assert magic == b'\xfd7zXZ\x00', 'Cabecalho XZ invalido'
                           h.update(magic)
                       for chunk in iter(lambda: f.read(1024*1024), b''):
                           h.update(chunk)
@@ -896,15 +980,16 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.3-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.2.0-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
-          cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
+          cp build/runtime/packages.tsv build/runtime/proot-commit.txt build/runtime/tamanho-runtime.txt entrega/
+          printf 'APK final: %s bytes\n' "$(stat -c %s entrega/*.apk)" | tee -a entrega/tamanho-runtime.txt
           cp app/src/main/assets/SHA256SUMS entrega/runtime-sha256.txt
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.1.3-APK
+          name: GretlAndroid-v1.2.0-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

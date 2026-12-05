@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.1.0
+name: Compilar Gretl Android v1.1.1
 on:
   workflow_dispatch:
     inputs:
@@ -564,6 +564,132 @@ jobs:
           p=Path('app/build.gradle');s=p.read_text();assert 'versionCode 7' in s and "versionName '1.0.6'" in s;p.write_text(s.replace('versionCode 7','versionCode 8').replace("versionName '1.0.6'","versionName '1.1.0'"))
           PYUI15
           bash -n linux/start-session.sh
+      - name: Ajustar usuario comum, portugues e escala de tela Gretl 1.1.1
+        run: |
+          tar -xJOf upstream/gretl-2026d.tar.xz gretl-2026d/po/pt_BR.gmo > linux/gretl-pt_BR.mo
+          python3 - <<'PYUI16'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          def rep(old,new):
+           global s
+           assert s.count(old)==1,(old,s.count(old));s=s.replace(old,new)
+          rep('"--kill-on-exit","-0","-r"','"--kill-on-exit","-i","1000:1000","-r"')
+          rep('GRETL_SESSION_SCRIPT_1_1_0_OK','GRETL_SESSION_SCRIPT_1_1_1_OK')
+          rep('Gretl Android 1.1.0','Gretl Android 1.1.1')
+          rep('b.setTextSize(12);b.setMinWidth','b.setTextSize(15);b.setMinWidth')
+          rep('dp(32),dp(32)','dp(36),dp(36)')
+          rep('brand.setTextSize(19)','brand.setTextSize(21)')
+          rep('new LinearLayout.LayoutParams(0,dp(48),1)','new LinearLayout.LayoutParams(0,dp(52),1)')
+          rep('new LinearLayout.LayoutParams(-2,dp(48))','new LinearLayout.LayoutParams(-2,dp(52))')
+          rep('double scale=Math.min(1.0,1920.0/Math.max(vw,vh));scale=Math.min(scale,1.5/Math.max(1.0,d));int w=Math.max(640,(int)(vw*scale));int h=Math.max(480,(int)(vh*scale));','double scale=Math.min(1.0,1440.0/Math.max(vw,vh));scale=Math.min(scale,1.15/Math.max(1.0,d));scale=Math.max(scale,Math.min(1.0,640.0/Math.min(vw,vh)));int w=Math.max(480,(int)(vw*scale));int h=Math.max(360,(int)(vh*scale));')
+          rep('gretlcli --version; printf','test $(id -u) = 1000; gretlcli --version; printf')
+          # Translation is refreshed along with the existing session script on upgrades.
+          rep('files.refreshSessionScript(); record(', 'files.refreshSessionScript(); files.refreshPortuguese(); record(')
+          p.write_text(s)
+          p=Path('app/src/main/java/br/org/gretlandroid/RuntimeFiles.java');s=p.read_text();anchor='    void prepare(Status status) throws Exception {';assert s.count(anchor)==1
+          method='''    void refreshPortuguese() throws Exception {
+                  File dir = new File(root,"usr/share/locale/pt_BR/LC_MESSAGES"); mkdir(dir);
+                  File dest = new File(dir,"gretl.mo");
+                  File temp = File.createTempFile("gretl-pt-", ".tmp", dir);
+                  try {
+                      try(InputStream in=verified("gretl-pt_BR.mo",manifest()); FileOutputStream out=new FileOutputStream(temp)) {
+                          copy(in,out); out.getFD().sync();
+                      }
+                      Os.chmod(temp.getPath(),0644);
+                      Os.rename(temp.getPath(),dest.getPath());
+                  } finally { Files.deleteIfExists(temp.toPath()); }
+              }
+          '''
+          p.write_text(s.replace(anchor,method+anchor))
+          p=Path('linux/start-session.sh');s=p.read_text()
+          rep('mkdir -p "$HOME/Projetos" /tmp/.X11-unix\nchmod 1777 /tmp/.X11-unix','''mkdir -p "$HOME/Projetos"
+          if [[ ! -d /tmp/.X11-unix ]]; then
+            mkdir -p /tmp/.X11-unix
+            chmod 1777 /tmp/.X11-unix
+          fi
+          # A regular simulated Linux identity; the Android UID and sandbox do not change.
+          [[ $(id -u) == 1000 ]] || { echo GRETL_UID_INCORRETO; exit 25; }
+          if ! getent passwd 1000 >/dev/null; then
+            printf '%s\\n' 'gretl:x:1000:1000:Gretl:/home/gretl:/bin/bash' >> /etc/passwd
+          fi
+          if ! getent group 1000 >/dev/null; then
+            printf '%s\\n' 'gretl:x:1000:' >> /etc/group
+          fi
+          export USER=gretl LOGNAME=gretl
+          export GDK_SCALE=1 GDK_DPI_SCALE=1.15
+          # Default larger GTK font without overwriting the user's own font preference.
+          python3 - <<'PYGTKFONT'
+          from pathlib import Path
+          import configparser, os
+          p=Path(os.environ['XDG_CONFIG_HOME'])/'gtk-3.0/settings.ini'
+          p.parent.mkdir(parents=True,exist_ok=True)
+          c=configparser.ConfigParser(interpolation=None)
+          c.read(p)
+          if not c.has_section('Settings'): c.add_section('Settings')
+          if not c.has_option('Settings','gtk-font-name'):
+              c.set('Settings','gtk-font-name','Sans 12')
+              with p.open('w') as f: c.write(f)
+          PYGTKFONT
+          # Apply requested defaults once, without erasing recent files or other preferences.
+          python3 - <<'PYGRETLUI'
+          from pathlib import Path
+          import os,re
+          home=Path(os.environ['HOME'])
+          marker=home/'.gretl-mobile-ui-1.1.1'
+          rc=home/'.gretl2rc'
+          if not marker.exists():
+              prefs={'langpref':'Portuguese (Brazil)','App_font':'sans 12','Fixed_font':'monospace 12','icon_sizing':'2'}
+              old=rc.read_bytes() if rc.is_file() else b''
+              if old:
+                  backup=home/'.gretl2rc.pre-1.1.1'
+                  if not backup.exists(): backup.write_bytes(old)
+              lines=old.decode('utf-8','surrogateescape').splitlines(keepends=True)
+              cut=next((i for i,line in enumerate(lines) if line.startswith('recent')),len(lines))
+              first=[line for line in lines[:cut] if not any(re.match(r'^'+re.escape(key)+r'\\s*=',line) for key in prefs)]
+              prefix=''.join(first).rstrip('\\n')
+              updated=(prefix+'\\n' if prefix else '# gretl config file\\n')+''.join(f'{k} = {v}\\n' for k,v in prefs.items())+''.join(lines[cut:])
+              temp=home/'.gretl2rc.mobile.tmp'
+              temp.write_bytes(updated.encode('utf-8','surrogateescape'))
+              temp.replace(rc)
+              marker.touch()
+          PYGRETLUI
+          python3 - <<'PYPT'
+          import gettext,locale
+          locale.setlocale(locale.LC_ALL,'')
+          t=gettext.translation('gretl','/usr/share/locale',languages=['pt_BR'])
+          assert t.gettext('_File') == '_Arquivo'
+          print('GRETL_PT_BR_OK', flush=True)
+          PYPT
+          printf 'GRETL_UID=%s\\n' "$(id -u)"''')
+          # Wait for the real, maximized main window (not the old root warning dialog).
+          start=s.index('  found=0\n  for i in {1..120}; do');end=s.index('  sleep 12\n',start)
+          s=s[:start]+'''  found=0
+            for i in {1..120}; do
+              kill -0 "$gui_pid" 2>/dev/null || { echo 'GRETL_GUI_EXIT_EARLY'; exit 22; }
+              for win in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-fA-F]+' || true); do
+                props=$(xprop -id "$win" _NET_WM_NAME _NET_WM_WINDOW_TYPE _NET_WM_STATE 2>/dev/null || true)
+                if grep -Eq '^_NET_WM_NAME.*= "gretl"$' <<< "$props" &&
+                   grep -q '_NET_WM_WINDOW_TYPE_NORMAL' <<< "$props" &&
+                   grep -q '_NET_WM_STATE_MAXIMIZED_VERT' <<< "$props" &&
+                   grep -q '_NET_WM_STATE_MAXIMIZED_HORZ' <<< "$props"; then
+                  found=1; break
+                fi
+              done
+              [[ "$found" == 1 ]] && break
+              sleep .5
+            done
+            [[ "$found" == 1 ]] || { xwininfo -root -tree; echo 'GRETL_MAIN_WINDOW_NOT_MAXIMIZED'; exit 23; }
+            echo 'GRETL_MAIN_WINDOW_MAXIMIZED_OK'
+          '''+s[end:]
+          p.write_text(s)
+          p=Path('linux/Dockerfile');s=p.read_text();old="RUN printf '%s\\n' testpass | timeout 120 /opt/gretl-mobile/start-session.sh 77 5977 6080 1280x800 gui-smoke";assert s.count(old)==1
+          s=s.replace(old,'''COPY gretl-pt_BR.mo /usr/share/locale/pt_BR/LC_MESSAGES/gretl.mo
+          RUN groupadd -g 1000 gretl && useradd -u 1000 -g 1000 -d /home/gretl -s /bin/bash gretl && chown -R 1000:1000 /home/gretl
+          RUN printf '%s\\n' testpass | timeout 120 runuser -u gretl -- /opt/gretl-mobile/start-session.sh 77 5977 6080 1280x800 gui-smoke''')
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text();assert 'versionCode 8' in s and "versionName '1.1.0'" in s;p.write_text(s.replace('versionCode 8','versionCode 9').replace("versionName '1.1.0'","versionName '1.1.1'"))
+          PYUI16
+          bash -n linux/start-session.sh
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -572,7 +698,8 @@ jobs:
           mv rootfs.tar.gz rootfs.bin
           sed -i 's/  rootfs\.tar\.gz$/  rootfs.bin/' SHA256SUMS
           cp "$GITHUB_WORKSPACE/linux/start-session.sh" start-session.sh
-          sha256sum start-session.sh >> SHA256SUMS
+          cp "$GITHUB_WORKSPACE/linux/gretl-pt_BR.mo" gretl-pt_BR.mo
+          sha256sum start-session.sh gretl-pt_BR.mo >> SHA256SUMS
           sha256sum -c SHA256SUMS
           gzip -t rootfs.bin
           python3 - <<'PYTAR'
@@ -619,7 +746,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.0-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.1-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -627,7 +754,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.1.0-APK
+          name: GretlAndroid-v1.1.1-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

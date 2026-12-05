@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.1.2
+name: Compilar Gretl Android v1.1.3
 on:
   workflow_dispatch:
     inputs:
@@ -798,6 +798,48 @@ jobs:
           p=Path('app/build.gradle');s=p.read_text();rep('versionCode 9','versionCode 10');rep("versionName '1.1.1'","versionName '1.1.2'");p.write_text(s)
           PYMOBILE17
           bash -n linux/start-session.sh
+      - name: Separar identidades do TigerVNC e Gretl 1.1.3
+        run: |
+          python3 - <<'PYUID18'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          def rep(a,b):
+           global s
+           assert s.count(a)==1,(a,s.count(a))
+           s=s.replace(a,b)
+          rep('"--kill-on-exit","-i","1000:1000","-r"','"--kill-on-exit","-0","-r"')
+          rep('GRETL_SESSION_SCRIPT_1_1_2_OK','GRETL_SESSION_SCRIPT_1_1_3_OK')
+          rep('Gretl Android 1.1.2','Gretl Android 1.1.3')
+          # Probe the real PRoot identity transition and confirm it survives exec.
+          rep('test $(id -u) = 1000; gretlcli --version;',r'''test $(id -u) = 0; python3 -c 'import os; os.setgid(1000); os.setuid(1000); assert os.getuid()==os.geteuid()==1000 and os.getgid()==os.getegid()==1000; os.execl(\"/bin/sh\",\"sh\",\"-ec\",\"test $(id -u) = 1000; test $(id -g) = 1000; gretlcli --version; echo GRETL_PROOT_UID_SWITCH_OK\")';''')
+          p.write_text(s)
+          p=Path('linux/start-session.sh');s=p.read_text()
+          rep('# A regular simulated Linux identity; the Android UID and sandbox do not change.\n[[ $(id -u) == 1000 ]] || { echo GRETL_UID_INCORRETO; exit 25; }', '''# Xvnc requires guest UID 0 for -nolock; only PRoot's virtual identity changes.
+          [[ $(id -u) == 0 ]] || { echo GRETL_X11_UID_INCORRETO; exit 25; }
+          printf 'GRETL_X11_UID=%s\\n' "$(id -u)"
+          # Drop the guest UID/GID in a child, without changing the Android app's real UID.
+          # exec keeps the tracked child PID; no PAM or nested PRoot is needed.
+          as_gretl=(python3 -c 'import os,sys; os.setgid(1000); os.setuid(1000); assert os.getuid()==os.geteuid()==1000 and os.getgid()==os.getegid()==1000; os.execvp(sys.argv[1],sys.argv[1:])')''')
+          for tag in ['PYGTKFONT','PYGRETLUI','PYPT','PYWORKDIR','PYAUTHA']:
+           rep("python3 - <<'"+tag+"'",'"${as_gretl[@]}" python3 - <<\''+tag+"'")
+          rep('printf \'GRETL_UID=%s\\n\' "$(id -u)"','''"${as_gretl[@]}" /bin/sh -ec 'test "$(id -u)" = 1000; test "$(id -g)" = 1000; printf "GRETL_UID=%s\\n" "$(id -u)"' ''')
+          rep('export XAUTHORITY="$XDG_RUNTIME_DIR/Xauthority"\npids=()', '''# A separate private runtime dir for the non-root GUI (including X11 cookie).
+          GUI_RUNTIME_DIR=''
+          pids=()''')
+          rep('rm -rf -- "$XDG_RUNTIME_DIR"','rm -rf -- "$XDG_RUNTIME_DIR"\n  if [[ -n "$GUI_RUNTIME_DIR" ]]; then rm -rf -- "$GUI_RUNTIME_DIR"; fi')
+          rep("trap 'exit 0' TERM INT HUP",'''trap 'exit 0' TERM INT HUP
+          GUI_RUNTIME_DIR=$("${as_gretl[@]}" mktemp -d /tmp/gretl-gui.XXXXXXXX)
+          export XAUTHORITY="$GUI_RUNTIME_DIR/Xauthority"''')
+          # Verify non-root GUI can authenticate to server, not just a root client.
+          rep("echo 'GRETL_X11_READY'",'''"${as_gretl[@]}" xdpyinfo >/dev/null 2>&1 || { echo 'GRETL_X11_GUI_AUTH_FAILED'; exit 26; }
+          echo 'GRETL_X11_GUI_AUTH_OK'
+          echo 'GRETL_X11_READY' ''')
+          rep('GLYCIN_DISABLE_SANDBOX=i-know-the-risks gretl &', '''XDG_RUNTIME_DIR="$GUI_RUNTIME_DIR" GLYCIN_DISABLE_SANDBOX=i-know-the-risks "${as_gretl[@]}" /bin/sh -ec 'test "$(id -u)" = 1000; test "$(id -g)" = 1000; echo GRETL_GUI_UID_1000_OK; exec gretl' &''')
+          p.write_text(s)
+          p=Path('linux/Dockerfile');s=p.read_text();rep('timeout 120 runuser -u gretl -- /opt/gretl-mobile/start-session.sh','timeout 120 /opt/gretl-mobile/start-session.sh');p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text();rep('versionCode 10','versionCode 11');rep("versionName '1.1.2'","versionName '1.1.3'");p.write_text(s)
+          PYUID18
+          bash -n linux/start-session.sh
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Preparar arquivo Linux para leitura em streaming
@@ -854,7 +896,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.2-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.1.3-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt entrega/
@@ -862,7 +904,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.1.2-APK
+          name: GretlAndroid-v1.1.3-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

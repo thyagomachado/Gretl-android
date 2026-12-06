@@ -1,4 +1,4 @@
-name: Compilar Gretl Android v1.2.0
+name: Compilar Gretl Android v1.2.1
 on:
   workflow_dispatch:
     inputs:
@@ -874,6 +874,30 @@ jobs:
           s += "\ndependencies { implementation 'org.tukaani:xz:1.10' }\n"
           p.write_text(s)
           PYXZ20
+      - name: Ajustar tela nas duas orientacoes Gretl 1.2.1
+        run: |
+          python3 - <<'PYROT21'
+          from pathlib import Path
+          p=Path('app/src/main/java/br/org/gretlandroid/MainActivity.java');s=p.read_text()
+          def rep(a,b):
+           global s
+           assert s.count(a)==1,(a,s.count(a))
+           s=s.replace(a,b)
+          rep('Gretl Android 1.2.0','Gretl Android 1.2.1')
+          rep('&resize=remote&show_dot=false&password=', '&resize=remote&view_clip=false&show_dot=false&password=')
+          rep('private int pageGeneration=0;', 'private int pageGeneration=0; private final Runnable viewerFitTask=()->fitViewer();')
+          rep('setContentView(layout);','setContentView(layout);\n        web.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or_,ob)->{if(r-l!=or_-ol||b-t!=ob-ot)scheduleViewerFit();});')
+          rep('record("GRETL_ANDROID_VIEWER_CONNECTED");','record("GRETL_ANDROID_VIEWER_CONNECTED");fitViewer();scheduleViewerFit();')
+          rep('"Mostrar/ocultar cursor"','"Mostrar/ocultar cursor","Ajustar tela"')
+          rep('case 10:touchMode=!touchMode;applyTouchStyle();break;default:', 'case 10:touchMode=!touchMode;applyTouchStyle();break;case 11:fitViewer();scheduleViewerFit();break;default:')
+          anchor='    private void waitForViewer('
+          assert s.count(anchor)==1
+          methods='    private void scheduleViewerFit(){if(web==null||stopped||!connected)return;web.removeCallbacks(viewerFitTask);web.postDelayed(viewerFitTask,300);}\n    private void fitViewer(){if(web==null||stopped||!connected||port<0)return;web.evaluateJavascript("(function(){\\n  if (!document.documentElement.classList.contains(\'noVNC_connected\')) return;\\n  import(new URL(\'app/ui.js\',window.location.href).href).then(function(m){\\n    const rfb=m.default.rfb;\\n    if (!rfb || !document.documentElement.classList.contains(\'noVNC_connected\')) return;\\n    // Use the RFB renderer\'s scale (including pointer coordinate mapping), not CSS zoom.\\n    rfb.scaleViewport=true;\\n    rfb.clipViewport=false;\\n    rfb.resizeSession=true;\\n  }).catch(function(e){console.warn(\'Gretl: ajuste de tela\',e);});\\n})()",null);}\n'
+          s=s.replace(anchor,methods+anchor)
+          p.write_text(s)
+          p=Path('app/build.gradle');s=p.read_text()
+          rep('versionCode 13','versionCode 14');rep("versionName '1.2.0'","versionName '1.2.1'");p.write_text(s)
+          PYROT21
       - name: Construir Linux e PRoot, testar Gretl
         run: bash scripts/build-assets.sh
       - name: Reduzir Linux embarcado e medir economia real
@@ -980,7 +1004,7 @@ jobs:
       - name: Verificar assinatura e preparar artefato
         run: |
           mkdir -p entrega
-          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.2.0-arm64-teste.apk
+          cp app/build/outputs/apk/debug/app-debug.apk entrega/GretlAndroid-v1.2.1-arm64-teste.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs entrega/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging entrega/*.apk > entrega/apk-info.txt
           cp build/runtime/packages.tsv build/runtime/proot-commit.txt build/runtime/tamanho-runtime.txt entrega/
@@ -989,7 +1013,7 @@ jobs:
           (cd entrega; sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: GretlAndroid-v1.2.0-APK
+          name: GretlAndroid-v1.2.1-APK
           path: entrega/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
